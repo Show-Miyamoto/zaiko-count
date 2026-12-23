@@ -460,9 +460,11 @@ function zkSetup_(email) {
   view.getRange(1, 1).setFormula(`=QUERY('${ZK_SHEET.STOCK}'!A1:E, "select A, B, C, D, E where A is not null order by A", 1)`);
   view.getRange(2, 5, view.getMaxRows() - 1, 1).setNumberFormat('yyyy/MM/dd HH:mm');
 
-  // 在庫調整：商品IDを選ぶと品名が出る
-  adjust.getRange(2, 2).setFormula(
-    `=ARRAYFORMULA(IF(A2:A="", "", IFERROR(VLOOKUP(A2:A, '${ZK_SHEET.STOCK}'!A2:B, 2, FALSE), "（登録されていないID）")))`);
+  // 在庫調整：商品IDを選ぶと品名が出る。数式は見出しのセル（B1）に入れ、データの行を削除しても消えないようにする。
+  // B列に何か入っていると数式が広がれずエラーになるので、B2以降は空にする（表示専用の列なので失うものはない）
+  adjust.getRange(2, 2, adjust.getMaxRows() - 1, 1).clearContent();
+  adjust.getRange(1, 2).setFormula(`={"${ZK_HEAD[ZK_SHEET.ADJUST][1]}"; ARRAYFORMULA(IF(A2:A="", "", ` +
+    `IFERROR(VLOOKUP(A2:A, '${ZK_SHEET.STOCK}'!A2:B, 2, FALSE), "（登録されていないID）")))}`);
 
   [[stock, 80, 220, 70, 120, 140], [history, 140, 80, 200, 90, 60, 90, 200, 110, 240],
     [adjust, 90, 200, 100, 110, 240, 260], [errors, 140, 70, 110, 90, 200, 320, 420], [config, 120, 600]]
@@ -787,7 +789,7 @@ function zkCheckText_(v, required, message) {
 
 /** 制御文字と、表示を偽装できる方向制御文字・見えない文字を取り除く */
 function zkCleanText_(s) {
-  return s.replace(/[\u0000-\u001f\u007f-\u009f­؜᠎​-‏‪-‮⁠-⁩﻿]/g, '').trim();
+  return s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '').trim();
 }
 
 function zkWebAppUrl_() {
