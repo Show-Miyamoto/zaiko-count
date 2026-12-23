@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <style>
+    body { font-family: sans-serif; margin: 16px; max-width: 480px; color: #222; }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    h2 { font-size: 16px; margin: 16px 0 4px; border-top: 1px solid #eee; padding-top: 12px; }
+    label { display: block; font-size: 13px; color: #555; margin-top: 8px; }
+    .card { border: 1px solid #ccc; border-radius: 8px; padding: 12px 16px; margin: 12px 0; }
+    .name { font-size: 20px; font-weight: bold; overflow-wrap: anywhere; }
+    .sub { font-size: 13px; color: #555; margin-top: 4px; overflow-wrap: anywhere; }
+    .qty { font-size: 40px; font-weight: bold; }
+    input { font-size: 18px; padding: 8px; width: 100%; box-sizing: border-box; }
+    .row { display: flex; gap: 8px; margin-top: 8px; }
+    button { flex: 1; font-size: 18px; padding: 12px; border: none; border-radius: 6px; color: #fff; }
+    .in { background: #1a73e8; } .out { background: #d93025; }
+    .adjust { background: #e37400; } .search { background: #555; flex: 0 0 90px; }
+    button:disabled { opacity: .5; }
+    #msg { margin-top: 12px; font-weight: bold; min-height: 1.5em; overflow-wrap: anywhere; }
+    .ok { color: #188038; } .err { color: #d93025; } .wait { color: #555; }
+  </style>
+</head>
+<body>
+  <h1>在庫照合</h1>
+
+  <!-- サーバーから渡す値。テンプレートで自動的にエスケープされる -->
+  <div id="boot" hidden data-id="<?= id ?>" data-email="<?= email ?>" data-msg="<?= msg ?>" data-max="<?= max ?>"></div>
+
+  <div class="card">
+    <label for="idInput">商品ID</label>
+    <div class="row">
+      <input id="idInput" maxlength="32" placeholder="例: A001" autocapitalize="characters" autocomplete="off" spellcheck="false">
+      <button id="searchBtn" class="search" type="button">照合</button>
+    </div>
+    <div class="sub">記録されるアカウント: <span id="email"></span></div>
+  </div>
+
+  <div id="item" class="card" hidden>
+    <div class="name" id="name"></div>
+    <div class="sub">ID: <span id="itemId"></span>　場所: <span id="place"></span></div>
+    <div class="sub">最終更新: <span id="updated"></span></div>
+    <label>在庫数</label>
+    <div class="qty" id="qty"></div>
+
+    <label for="memo">メモ（任意・200文字まで）</label>
+    <input id="memo" maxlength="200" placeholder="例: 〇〇社へ出荷" autocomplete="off">
+
+    <h2>入庫・出庫</h2>
+    <label for="amount">数量</label>
+    <input id="amount" type="number" min="1" step="1" value="1" inputmode="numeric">
+    <div class="row">
+      <button id="inBtn" class="in" type="button">入庫</button>
+      <button id="outBtn" class="out" type="button">出庫</button>
+    </div>
+
+    <h2>棚卸し調整</h2>
+    <label for="actual">実際に数えた在庫数</label>
+    <input id="actual" type="number" min="0" step="1" inputmode="numeric">
+    <div class="row">
+      <button id="adjustBtn" class="adjust" type="button">実在庫数に合わせる</button>
+    </div>
+  </div>
+
+  <div id="msg" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      'use strict';
+      const $ = (id) => document.getElementById(id);
+      const boot = $('boot').dataset;
+      const MSG = readJson(boot.msg);
+      const NETWORK = MSG.NETWORK || '通信できませんでした。';
+      const MAX = Number(boot.max) || 99;
+      let current = null; // 表示中の商品
+      let busy = false;
+
+      function readJson(s) {
+        try { return JSON.parse(s) || {}; } catch (e) { return {}; }
+      }
+
+      // google.script.run を Promise で扱う。通信の失敗や処理の中断は、英語のメッセージを出さずに案内する
+      function call(fn, args) {
+        return new Promise((resolve, reject) => {
+          const runner = google.script.run
+            .withSuccessHandler(resolve)
+            .withFailureHandler(() => reject(new Error(NETWORK)));
+          runner[fn].apply(runner, args);
+        });
+      }
+
+      // サーバーの返事は { ok, item, message }。失敗でも最新の商品が付いていれば表示を更新する
+      async function request(fn, ...args) {
+        show('処理中です…', 'wait');
+        const res = await call(fn, args);
+        if (!res || typeof res !== 'object') throw new Error(NETWORK);
+        if (res.item) render(res.item);
+        if (!res.ok) throw new Error(res.message || NETWORK);
+        return res;
+      }
+
+      function show(text, kind) {
+        $('msg').textContent = text;
+        $('msg').className = kind || '';
+      }
+
+      function setBusy(b) {
+        busy = b;
+        document.querySelectorAll('button').forEach((x) => { x.disabled = b; });
+      }
+
+      async function run(task) {
+        if (busy) return;
+        setBusy(true);
+        try {
+          await task();
+        } catch (e) {
+          show(e && e.message ? e.message : NETWORK, 'err');
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      function render(item) {
+        current = item || null;
+        $('item').hidden = !item;
+        if (!item) return;
+        $('name').textContent = item.name;
+        $('itemId').textContent = item.id;
+        $('place').textContent = item.place || '-';
+        $('updated').textContent = item.updated || '-';
+        $('qty').textContent = String(item.qty);
+        $('actual').value = '';
+      }
+
+      function toInt(v) {
+        const s = String(v).trim();
+        return /^\d{1,3}$/.test(s) ? Number(s) : null;
+      }
+
+      function signed(d) {
+        return d > 0 ? '+' + d : String(d);
+      }
+
+      function clock() {
+        const d = new Date();
+        return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+      }
+
+      function load() {
+        const id = $('idInput').value.trim();
+        if (!id) { $('idInput').focus(); return; }
+        run(async () => {
+          render(null);
+          await request('getItem', id);
+          show('', '');
+        });
+      }
+
+      function move(op) {
+        run(async () => {
+          if (!current) return;
+          const n = toInt($('amount').value);
+          if (n === null || n < 1 || n > MAX) throw new Error(MSG.BAD_QTY);
+          if (!window.confirm(`${current.name}\n${op}：${n} 個でよろしいですか？`)) return;
+          const res = await request(op === '入庫' ? 'stockIn' : 'stockOut', current.id, n, $('memo').value);
+          $('memo').value = '';
+          show(`${op}しました（${n} 個）。在庫は ${res.item.qty} 個です。（${clock()}）`, 'ok');
+        });
+      }
+
+      function adjust() {
+        run(async () => {
+          if (!current) return;
+          const n = toInt($('actual').value);
+          if (n === null || n > MAX) throw new Error(MSG.BAD_ACTUAL);
+          const diff = n - current.qty;
+          if (!window.confirm(`${current.name}\n在庫数を ${current.qty} → ${n}（${signed(diff)}）に合わせます。よろしいですか？`)) return;
+          const res = await request('adjustStock', current.id, n, $('memo').value);
+          $('memo').value = '';
+          show(`棚卸し調整しました（${signed(res.change)}）。在庫は ${res.item.qty} 個です。（${clock()}）`, 'ok');
+        });
+      }
+
+      $('email').textContent = boot.email || '-';
+      $('amount').max = String(MAX);
+      $('actual').max = String(MAX);
+      $('searchBtn').addEventListener('click', load);
+      $('idInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') load(); });
+      $('inBtn').addEventListener('click', () => move('入庫'));
+      $('outBtn').addEventListener('click', () => move('出庫'));
+      $('adjustBtn').addEventListener('click', adjust);
+
+      // QRから開いた場合は自動で照合する
+      if (boot.id) {
+        $('idInput').value = boot.id;
+        load();
+      }
+    })();
+  </script>
+</body>
+</html>

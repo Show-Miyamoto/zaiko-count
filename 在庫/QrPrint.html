@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <style>
+    @page { size: A4; margin: 10mm; }
+    body { font-family: sans-serif; margin: 0; color: #000; background: #fff; }
+    .bar { position: sticky; top: 0; z-index: 1; background: #fff; border-bottom: 1px solid #ccc; padding: 8px 12px; font-size: 14px; }
+    .bar button { font-size: 14px; padding: 6px 14px; margin-right: 6px; }
+    .note { color: #444; font-size: 12px; margin-top: 6px; line-height: 1.5; }
+    .warn { color: #b00020; font-size: 12px; margin-top: 6px; line-height: 1.5; }
+    .warn:empty { display: none; }
+    .sheet { display: flex; flex-wrap: wrap; gap: 2mm; padding: 4mm; }
+    .label { width: 28mm; box-sizing: border-box; padding: 1mm 0; border: 0.2mm dashed #bbb; text-align: center; break-inside: avoid; page-break-inside: avoid; }
+    .label svg { display: block; margin: 0 auto; }
+    .id { font-size: 8pt; font-weight: bold; margin-top: 0.5mm; overflow-wrap: anywhere; }
+    .name { font-size: 6.5pt; line-height: 1.2; max-height: 2.4em; overflow: hidden; overflow-wrap: anywhere; padding: 0 1mm; }
+    .pick { display: block; font-size: 12px; padding: 2px 0; cursor: pointer; }
+    .label.off { opacity: .3; }
+    @media print {
+      .bar, .pick { display: none; }
+      .label.off { display: none; }
+      .sheet { padding: 0; }
+    }
+  </style>
+</head>
+<body>
+  <!-- サーバーから渡す値。テンプレートで自動的にエスケープされる -->
+  <div id="boot" hidden data-labels="<?= labels ?>" data-size="<?= sizeMm ?>"></div>
+
+  <div class="bar">
+    <button type="button" id="printBtn">印刷する</button>
+    <button type="button" id="allBtn">すべて選ぶ</button>
+    <button type="button" id="noneBtn">すべて外す</button>
+    <span id="count"></span>
+    <div class="note" id="note"></div>
+    <div class="warn"><?= warning ?></div>
+  </div>
+  <div class="sheet" id="sheet"></div>
+
+  <script>
+    (function () {
+      'use strict';
+      const SVG_NS = 'http://www.w3.org/2000/svg'; // SVG の名前空間（通信はしない）
+      const QUIET = 4; // QRコードの周りに必要な白い余白（マスの数）
+      const $ = (id) => document.getElementById(id);
+      const boot = $('boot').dataset;
+      const sizeMm = Number(boot.size) || 20;
+      const labels = readList(boot.labels).filter(valid);
+      const checks = labels.map(addLabel);
+
+      function readList(s) {
+        try {
+          const v = JSON.parse(s);
+          return Array.isArray(v) ? v : [];
+        } catch (e) {
+          return [];
+        }
+      }
+
+      function valid(it) {
+        return it && typeof it.hex === 'string' && /^[0-9a-f]+$/.test(it.hex) &&
+          Number.isInteger(it.size) && it.size >= 21 && it.size <= 177 &&
+          it.hex.length === Math.ceil(it.size * it.size / 4);
+      }
+
+      /** i 番目のマス（左上から行ごと）が黒か */
+      function dark(hex, i) {
+        return (parseInt(hex.charAt(i >> 2), 16) >> (3 - (i & 3))) & 1;
+      }
+
+      /** QRの部分がちょうど sizeMm になるよう、余白のぶんだけ外側を大きくして描く */
+      function qrSvg(size, hex) {
+        const total = size + QUIET * 2;
+        const outer = (sizeMm * total / size).toFixed(3) + 'mm';
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('viewBox', `${-QUIET} ${-QUIET} ${total} ${total}`);
+        svg.setAttribute('width', outer);
+        svg.setAttribute('height', outer);
+        svg.setAttribute('shape-rendering', 'crispEdges');
+        const bg = document.createElementNS(SVG_NS, 'rect');
+        bg.setAttribute('x', String(-QUIET));
+        bg.setAttribute('y', String(-QUIET));
+        bg.setAttribute('width', String(total));
+        bg.setAttribute('height', String(total));
+        bg.setAttribute('fill', '#fff');
+        let d = '';
+        for (let y = 0; y < size; y++) {
+          let x = 0;
+          while (x < size) {
+            if (!dark(hex, y * size + x)) { x++; continue; }
+            const start = x;
+            while (x < size && dark(hex, y * size + x)) x++;
+            d += `M${start} ${y}h${x - start}v1h${start - x}z`;
+          }
+        }
+        const path = document.createElementNS(SVG_NS, 'path');
+        path.setAttribute('d', d);
+        path.setAttribute('fill', '#000');
+        svg.appendChild(bg);
+        svg.appendChild(path);
+        return svg;
+      }
+
+      function addLabel(it) {
+        const box = document.createElement('div');
+        box.className = 'label';
+        const pick = document.createElement('label');
+        pick.className = 'pick';
+        const check = document.createElement('input');
+        check.type = 'checkbox';
+        check.checked = true;
+        check.addEventListener('change', () => {
+          box.classList.toggle('off', !check.checked);
+          updateCount();
+        });
+        pick.appendChild(check);
+        pick.appendChild(document.createTextNode(' 印刷する'));
+        const id = document.createElement('div');
+        id.className = 'id';
+        id.textContent = it.id;
+        const name = document.createElement('div');
+        name.className = 'name';
+        name.textContent = it.name;
+        box.appendChild(pick);
+        box.appendChild(qrSvg(it.size, it.hex));
+        box.appendChild(id);
+        box.appendChild(name);
+        $('sheet').appendChild(box);
+        return check;
+      }
+
+      function setAll(on) {
+        checks.forEach((c) => {
+          c.checked = on;
+          c.closest('.label').classList.toggle('off', !on);
+        });
+        updateCount();
+      }
+
+      function updateCount() {
+        const n = checks.filter((c) => c.checked).length;
+        $('count').textContent = `印刷する枚数：${n} 枚`;
+        $('printBtn').disabled = n === 0;
+      }
+
+      $('note').textContent = `印刷の設定で、倍率を「デフォルト」または「100」にしてください（「ページに合わせる」は使わない）。` +
+        `QRコードが ${sizeMm / 10}cm 角で印刷されます。印刷しない商品は、チェックを外してください。`;
+      $('allBtn').addEventListener('click', () => setAll(true));
+      $('noneBtn').addEventListener('click', () => setAll(false));
+      $('printBtn').addEventListener('click', () => window.print());
+      updateCount();
+    })();
+  </script>
+</body>
+</html>
